@@ -2,6 +2,7 @@
 name = "phronix-kernel"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.96"
 license = "GPL-3.0-or-later"
 description = "The Phronix kernel"
 repository = "https://github.com/SyncodeX7/Phronix-Kernel"
