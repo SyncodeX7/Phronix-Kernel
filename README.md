@@ -1,10 +1,10 @@
-# phronix
+# Phronix
 
 A Unix-like kernel for x86_64, written in Rust. The end goal is a small but complete POSIX system that boots to a usable shell. Redox is the main source of ideas: keep the structure simple, write it all in Rust, and make the interfaces explicit.
 
 Right now Phronix is at the very beginning. It boots as a UEFI application, sets up serial and the text console, reads the firmware memory map, installs a bump allocator, and runs a small shell built into the kernel. The shell exists so kernel code can be exercised before there are user programs or a proper terminal layer.
 
-## what works
+## What Works
 
 - booting through My-UEFI-Bootloader
 - the UEFI text console, with COM1 as a fallback when no console is present
@@ -16,7 +16,7 @@ Right now Phronix is at the very beginning. It boots as a UEFI application, sets
 
 There is no process model, virtual memory, or syscall interface yet. Those come next.
 
-## building
+## Building
 
 The bootloader is a separate repository and needs to sit next to this one:
 
@@ -74,7 +74,7 @@ make test
 
 The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Phronix\KERNEL.EFI`.
 
-## layout
+## Layout
 
 ```
 src/main.rs            entry point and panic handler
@@ -88,6 +88,6 @@ boot/                  loader configuration copied into the image
 scripts/               image and QEMU helpers
 ```
 
-## license
+## License
 
 GPLv3 or later. See LICENSE.
