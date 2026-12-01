@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD="${BUILD:-${ROOT}/build}"
+TARGET="${TARGET:-x86_64-unknown-uefi}"
+PROFILE="${PROFILE:-release}"
+BOOTLOADER="${BOOTLOADER:-${ROOT}/../My-UEFI-Bootloader}"
+
+KERNEL="${ROOT}/target/${TARGET}/${PROFILE}/phronix.efi"
+LOADER="${BOOTLOADER}/build/BOOTX64.EFI"
+ESP="${BUILD}/esp"
+IMAGE="${BUILD}/esp.img"
+
+if [[ ! -f "${KERNEL}" ]]; then
+    echo "kernel is not built: ${KERNEL}" >&2
+    exit 1
+fi
+
+if [[ ! -f "${LOADER}" ]]; then
+    echo "bootloader is not built: ${LOADER}" >&2
+    exit 1
+fi
+
+rm -rf "${ESP}"
+mkdir -p "${ESP}/EFI/BOOT" "${ESP}/EFI/Phronix" "${ESP}/loader/entries"
+cp "${LOADER}" "${ESP}/EFI/BOOT/BOOTX64.EFI"
+cp "${KERNEL}" "${ESP}/EFI/Phronix/KERNEL.EFI"
+cp "${ROOT}/boot/loader.conf" "${ESP}/loader/loader.conf"
+cp "${ROOT}/boot/phronix.conf" "${ESP}/loader/entries/phronix.conf"
+
+dd if=/dev/zero of="${IMAGE}" bs=1M count=64 status=none
+mkfs.vfat -F 32 -n PHRONIX "${IMAGE}" >/dev/null
+mcopy -i "${IMAGE}" -s "${ESP}"/* ::/
+
+echo "wrote ${IMAGE}"
