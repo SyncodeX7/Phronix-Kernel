@@ -11,9 +11,10 @@ Right now Phronix is at the very beginning. It boots as a UEFI application, sets
 - reading the load options from the bootloader
 - firmware memory map reporting
 - a basic allocator backed by pages claimed at boot
+- an in-memory filesystem with directories and files
 - an in-kernel shell with a handful of commands
 
-There is no process model, virtual memory, VFS, or syscall interface yet. Those come next.
+There is no process model, virtual memory, or syscall interface yet. Those come next.
 
 ## building
 
@@ -24,6 +25,15 @@ The bootloader is a separate repository and needs to sit next to this one:
 ├── My-UEFI-Bootloader
 └── Phronix-Kernel
 ```
+
+Both are public:
+
+```
+git clone https://github.com/SyncodeX7/My-UEFI-Bootloader
+git clone https://github.com/SyncodeX7/Phronix-Kernel
+```
+
+The build calls `make` in the bootloader directory, so its output does not have to exist beforehand.
 
 Install the usual tools on Arch:
 
@@ -71,6 +81,8 @@ src/main.rs            entry point and panic handler
 src/uefi/              firmware tables, console, keyboard, load options
 src/arch/x86_64/       port io, serial, cpuid, halt
 src/mem/               heap and memory map
+src/sync.rs            spin lock
+src/vfs.rs             in-memory filesystem
 src/shell.rs           the built-in command loop
 boot/                  loader configuration copied into the image
 scripts/               image and QEMU helpers

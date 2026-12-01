@@ -1,0 +1,263 @@
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use crate::sync::SpinLock;
+
+pub type NodeRef = Arc<SpinLock<Node>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Dir,
+}
+
+pub struct Node {
+    kind: Kind,
+    data: Vec<u8>,
+    children: BTreeMap<String, NodeRef>,
+}
+
+impl Node {
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn directory() -> Self {
+        Self {
+            kind: Kind::Dir,
+            data: Vec::new(),
+            children: BTreeMap::new(),
+        }
+    }
+
+    fn file(data: &[u8]) -> Self {
+        Self {
+            kind: Kind::File,
+            data: data.to_vec(),
+            children: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Error {
+    NotFound,
+    NotDir,
+    IsDir,
+    Exists,
+    NotEmpty,
+    Invalid,
+}
+
+impl Error {
+    pub fn message(self) -> &'static str {
+        match self {
+            Error::NotFound => "no such file or directory",
+            Error::NotDir => "not a directory",
+            Error::IsDir => "is a directory",
+            Error::Exists => "already exists",
+            Error::NotEmpty => "directory not empty",
+            Error::Invalid => "invalid path",
+        }
+    }
+}
+
+pub struct FileSystem {
+    root: NodeRef,
+}
+
+impl FileSystem {
+    pub fn new() -> Self {
+        let fs = Self {
+            root: Arc::new(SpinLock::new(Node::directory())),
+        };
+
+        let _ = fs.mkdir("/", "bin");
+        let _ = fs.mkdir("/", "dev");
+        let _ = fs.mkdir("/", "etc");
+        let _ = fs.mkdir("/", "home");
+        let _ = fs.mkdir("/", "tmp");
+        let _ = fs.write(
+            "/",
+            "readme",
+            b"welcome to phronix\nthis filesystem lives in kernel memory\n",
+        );
+
+        fs
+    }
+
+    pub fn resolve(&self, cwd: &str, path: &str) -> Result<NodeRef, Error> {
+        let parts = components(cwd, path);
+        self.walk(&parts)
+    }
+
+    pub fn normalize(&self, cwd: &str, path: &str) -> String {
+        let parts = components(cwd, path);
+        let mut out = String::from("/");
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                out.push('/');
+            }
+            out.push_str(part);
+        }
+        out
+    }
+
+    pub fn mkdir(&self, cwd: &str, path: &str) -> Result<(), Error> {
+        let (parent, name) = self.parent(cwd, path)?;
+        let mut guard = parent.lock();
+        if guard.kind != Kind::Dir {
+            return Err(Error::NotDir);
+        }
+        if guard.children.contains_key(&name) {
+            return Err(Error::Exists);
+        }
+        guard
+            .children
+            .insert(name, Arc::new(SpinLock::new(Node::directory())));
+        Ok(())
+    }
+
+    pub fn create_file(&self, cwd: &str, path: &str) -> Result<(), Error> {
+        let (parent, name) = self.parent(cwd, path)?;
+        let mut guard = parent.lock();
+        if guard.kind != Kind::Dir {
+            return Err(Error::NotDir);
+        }
+        if guard.children.contains_key(&name) {
+            return Err(Error::Exists);
+        }
+        guard
+            .children
+            .insert(name, Arc::new(SpinLock::new(Node::file(&[]))));
+        Ok(())
+    }
+
+    pub fn write(&self, cwd: &str, path: &str, data: &[u8]) -> Result<(), Error> {
+        let (parent, name) = self.parent(cwd, path)?;
+        let existing = {
+            let guard = parent.lock();
+            if guard.kind != Kind::Dir {
+                return Err(Error::NotDir);
+            }
+            guard.children.get(&name).cloned()
+        };
+
+        match existing {
+            Some(node) => {
+                let mut guard = node.lock();
+                if guard.kind == Kind::Dir {
+                    return Err(Error::IsDir);
+                }
+                guard.data.clear();
+                guard.data.extend_from_slice(data);
+                Ok(())
+            }
+            None => {
+                let node = Arc::new(SpinLock::new(Node::file(data)));
+                parent.lock().children.insert(name, node);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn read(&self, cwd: &str, path: &str) -> Result<Vec<u8>, Error> {
+        let node = self.resolve(cwd, path)?;
+        let guard = node.lock();
+        if guard.kind == Kind::Dir {
+            return Err(Error::IsDir);
+        }
+        Ok(guard.data.clone())
+    }
+
+    pub fn list(&self, cwd: &str, path: &str) -> Result<Vec<(String, Kind)>, Error> {
+        let node = self.resolve(cwd, path)?;
+        let children: Vec<(String, NodeRef)> = {
+            let guard = node.lock();
+            if guard.kind != Kind::Dir {
+                return Err(Error::NotDir);
+            }
+            guard
+                .children
+                .iter()
+                .map(|(name, child)| (name.clone(), child.clone()))
+                .collect()
+        };
+
+        let mut out = Vec::new();
+        for (name, child) in children {
+            let kind = child.lock().kind;
+            out.push((name, kind));
+        }
+        Ok(out)
+    }
+
+    pub fn remove(&self, cwd: &str, path: &str) -> Result<(), Error> {
+        let (parent, name) = self.parent(cwd, path)?;
+        let child = {
+            let guard = parent.lock();
+            if guard.kind != Kind::Dir {
+                return Err(Error::NotDir);
+            }
+            guard.children.get(&name).cloned().ok_or(Error::NotFound)?
+        };
+
+        let non_empty = {
+            let guard = child.lock();
+            guard.kind == Kind::Dir && !guard.children.is_empty()
+        };
+        if non_empty {
+            return Err(Error::NotEmpty);
+        }
+
+        parent.lock().children.remove(&name);
+        Ok(())
+    }
+
+    fn parent(&self, cwd: &str, path: &str) -> Result<(NodeRef, String), Error> {
+        let parts = components(cwd, path);
+        let (name, parents) = parts.split_last().ok_or(Error::Invalid)?;
+        let parent = self.walk(parents)?;
+        Ok((parent, (*name).to_string()))
+    }
+
+    fn walk(&self, parts: &[&str]) -> Result<NodeRef, Error> {
+        let mut current = self.root.clone();
+        for name in parts {
+            let next = {
+                let guard = current.lock();
+                if guard.kind != Kind::Dir {
+                    return Err(Error::NotDir);
+                }
+                guard.children.get(*name).cloned()
+            };
+            current = next.ok_or(Error::NotFound)?;
+        }
+        Ok(current)
+    }
+}
+
+fn components<'a>(cwd: &'a str, path: &'a str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    if !path.starts_with('/') {
+        for part in cwd.split('/') {
+            add_component(&mut parts, part);
+        }
+    }
+    for part in path.split('/') {
+        add_component(&mut parts, part);
+    }
+    parts
+}
+
+fn add_component<'a>(parts: &mut Vec<&'a str>, part: &'a str) {
+    match part {
+        "" | "." => {}
+        ".." => {
+            parts.pop();
+        }
+        name => parts.push(name),
+    }
+}

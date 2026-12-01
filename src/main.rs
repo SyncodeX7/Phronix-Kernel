@@ -9,7 +9,9 @@ mod macros;
 mod arch;
 mod mem;
 mod shell;
+mod sync;
 mod uefi;
+mod vfs;
 
 use core::panic::PanicInfo;
 
@@ -43,7 +45,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
 
     mem::map::print_summary();
 
-    shell::run();
+    let fs = vfs::FileSystem::new();
+    shell::run(&fs);
 }
 
 #[panic_handler]

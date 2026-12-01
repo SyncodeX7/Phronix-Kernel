@@ -1,18 +1,23 @@
+use alloc::string::String;
+
 use crate::arch::x86_64::cpu;
 use crate::mem;
+use crate::vfs::{Error, FileSystem, Kind};
 
 const MAX_LINE: usize = 256;
 
-pub fn run() -> ! {
+pub fn run(fs: &FileSystem) -> ! {
     println!();
     println!("type help for a list of commands");
     println!();
 
+    let mut cwd = String::from("/");
     let mut buffer = [0u8; MAX_LINE];
+
     loop {
-        print!("phronix> ");
+        print!("phronix:{}> ", cwd);
         if let Some(line) = read_line(&mut buffer) {
-            execute(line);
+            execute(fs, &mut cwd, line);
         }
     }
 }
@@ -43,7 +48,7 @@ fn read_line(buffer: &mut [u8]) -> Option<&str> {
     }
 }
 
-fn execute(line: &str) {
+fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
     let line = line.trim();
     if line.is_empty() {
         return;
@@ -54,15 +59,23 @@ fn execute(line: &str) {
 
     match command {
         "help" => {
-            println!("help          show this text");
-            println!("echo <text>   print text back");
-            println!("uname         system name and version");
-            println!("cpu           processor vendor and model");
-            println!("mem           heap and firmware memory report");
-            println!("clear         clear the screen");
-            println!("reboot        reset the machine");
-            println!("halt          stop the cpu");
-            println!("panic         crash on purpose");
+            println!("help              show this text");
+            println!("echo <text>       print text back");
+            println!("uname             system name and version");
+            println!("cpu               processor vendor and model");
+            println!("mem               heap and firmware memory report");
+            println!("pwd               print the working directory");
+            println!("ls [path]         list a directory");
+            println!("cd [path]         change directory");
+            println!("mkdir <path>      make a directory");
+            println!("touch <path>      create an empty file");
+            println!("write <path> <t>  write text to a file");
+            println!("cat <path>        print a file");
+            println!("rm <path>         remove a file or empty directory");
+            println!("clear             clear the screen");
+            println!("reboot            reset the machine");
+            println!("halt              stop the cpu");
+            println!("panic             crash on purpose");
         }
         "echo" => {
             let rest = line.strip_prefix("echo").unwrap_or("").trim_start();
@@ -87,6 +100,104 @@ fn execute(line: &str) {
             }
         }
         "mem" => mem::print_report(),
+        "pwd" => println!("{}", cwd),
+        "ls" => {
+            let path = words.next().unwrap_or(".");
+            match fs.list(cwd, path) {
+                Ok(entries) => {
+                    let mut first = true;
+                    for (name, kind) in entries {
+                        if !first {
+                            print!("  ");
+                        }
+                        first = false;
+                        if kind == Kind::Dir {
+                            print!("{}/", name);
+                        } else {
+                            print!("{}", name);
+                        }
+                    }
+                    if !first {
+                        println!();
+                    }
+                }
+                Err(error) => println!("ls: {}: {}", path, error.message()),
+            }
+        }
+        "cd" => {
+            let path = words.next().unwrap_or("/");
+            match fs.resolve(cwd, path) {
+                Ok(node) => {
+                    if node.lock().kind() == Kind::Dir {
+                        *cwd = fs.normalize(cwd, path);
+                    } else {
+                        println!("cd: {}: {}", path, Error::NotDir.message());
+                    }
+                }
+                Err(error) => println!("cd: {}: {}", path, error.message()),
+            }
+        }
+        "mkdir" => {
+            let Some(path) = words.next() else {
+                println!("usage: mkdir <path>");
+                return;
+            };
+            if let Err(error) = fs.mkdir(cwd, path) {
+                println!("mkdir: {}: {}", path, error.message());
+            }
+        }
+        "touch" => {
+            let Some(path) = words.next() else {
+                println!("usage: touch <path>");
+                return;
+            };
+            match fs.create_file(cwd, path) {
+                Ok(()) | Err(Error::Exists) => {}
+                Err(error) => println!("touch: {}: {}", path, error.message()),
+            }
+        }
+        "write" => {
+            let rest = line.strip_prefix("write").unwrap_or("").trim_start();
+            let mut split = rest.splitn(2, char::is_whitespace);
+            let path = split.next().unwrap_or("");
+            let text = split.next().unwrap_or("");
+            if path.is_empty() {
+                println!("usage: write <path> <text>");
+                return;
+            }
+            let mut data = String::from(text);
+            data.push('\n');
+            if let Err(error) = fs.write(cwd, path, data.as_bytes()) {
+                println!("write: {}: {}", path, error.message());
+            }
+        }
+        "cat" => {
+            let Some(path) = words.next() else {
+                println!("usage: cat <path>");
+                return;
+            };
+            match fs.read(cwd, path) {
+                Ok(data) => match core::str::from_utf8(&data) {
+                    Ok(text) => {
+                        print!("{}", text);
+                        if !text.ends_with('\n') {
+                            println!();
+                        }
+                    }
+                    Err(_) => println!("cat: {}: not text", path),
+                },
+                Err(error) => println!("cat: {}: {}", path, error.message()),
+            }
+        }
+        "rm" => {
+            let Some(path) = words.next() else {
+                println!("usage: rm <path>");
+                return;
+            };
+            if let Err(error) = fs.remove(cwd, path) {
+                println!("rm: {}: {}", path, error.message());
+            }
+        }
         "clear" => crate::uefi::console::clear(),
         "reboot" => {
             println!("restarting");
